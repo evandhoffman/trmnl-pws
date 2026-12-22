@@ -13,6 +13,11 @@ from app.utils.conversions import (
 
 logger = logging.getLogger(__name__)
 
+# The rain lookups scan only this many days. A longer scan timed out at the
+# 10 s InfluxDB read limit and failed the whole Weather post.
+LAST_RAIN_WINDOW_DAYS = 7
+NO_RAIN_IN_WINDOW = f"> {LAST_RAIN_WINDOW_DAYS} days ago"
+
 
 class WeatherPlugin(BasePlugin):
     """Plugin for collecting and formatting weather data from InfluxDB"""
@@ -120,7 +125,7 @@ import "timezone"
 option location = timezone.location(name: "{query_tz}")
 
 from(bucket: "{bucket}")
-    |> range(start: -1825d)
+    |> range(start: -{LAST_RAIN_WINDOW_DAYS}d)
     |> filter(fn: (r) => r["entity_id"] == "{entity_id}")
     |> filter(fn: (r) => r["_field"] == "value")
     |> filter(fn: (r) => r["_value"] > 0.0)
@@ -142,6 +147,12 @@ from(bucket: "{bucket}")
 
         This is a fallback when precipitation_intensity is not configured
         or does not produce usable non-zero samples.
+
+        Home Assistant writes the daily total only when it changes, and the
+        total goes back to 0 at midnight. So the last reading above 0 is the
+        last increase. Do not use difference() here: it needs the reading
+        before each increase, and after a dry spell that reading (the last
+        midnight reset) is older than the window, so the first rain drops out.
         """
         bucket = self.get_bucket()
         query_tz = self.get_influx_query_timezone()
@@ -152,10 +163,9 @@ import "timezone"
 option location = timezone.location(name: "{query_tz}")
 
 from(bucket: "{bucket}")
-    |> range(start: -365d)
+    |> range(start: -{LAST_RAIN_WINDOW_DAYS}d)
     |> filter(fn: (r) => r["entity_id"] == "{entity_id}")
     |> filter(fn: (r) => r["_field"] == "value")
-    |> difference(nonNegative: true)
     |> filter(fn: (r) => r["_value"] > 0.0)
     |> last()
         """
@@ -166,6 +176,22 @@ from(bucket: "{bucket}")
                 return record.get_time()
 
         return None
+
+    def _last_rain_pretty(
+        self,
+        precip_entity: Optional[str],
+        rain_entity: Optional[str],
+        now: Optional[datetime] = None,
+    ) -> str:
+        """Return the "Last Rain" text: a relative time, NO_RAIN_IN_WINDOW, or "unknown"."""
+        if not precip_entity and not rain_entity:
+            return "unknown"
+        last_rain_time = self._query_last_rain(precip_entity) if precip_entity else None
+        if not last_rain_time and rain_entity:
+            last_rain_time = self._query_last_rain_from_daily_total(rain_entity)
+        if last_rain_time:
+            return format_relative_time(last_rain_time, now)
+        return NO_RAIN_IN_WINDOW
 
     def _query_latest_value_before(
         self, entity_id: str, measurement: str, hours_ago: int
@@ -461,15 +487,9 @@ from(bucket: "{bucket}")
             if data:
                 result["solarradiation"] = round_value(data[0], 1)
 
-        # Query last rain time
-        precip_entity = entities.get("precipitation_intensity")
-        last_rain_time = self._query_last_rain(precip_entity) if precip_entity else None
-        if not last_rain_time and rain_entity:
-            last_rain_time = self._query_last_rain_from_daily_total(rain_entity)
-        if last_rain_time:
-            result["last_rain_date_pretty"] = format_relative_time(last_rain_time)
-        else:
-            result["last_rain_date_pretty"] = "unknown"
+        result["last_rain_date_pretty"] = self._last_rain_pretty(
+            entities.get("precipitation_intensity"), rain_entity
+        )
 
         outdoor_temp_entity = entities.get("outdoor_temp")
         if outdoor_temp_entity:
