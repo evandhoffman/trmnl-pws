@@ -7,7 +7,7 @@ from typing import Dict, Any
 
 logger = logging.getLogger(__name__)
 
-TRMNL_BASE_URL = "https://usetrmnl.com/api/custom_plugins"
+TRMNL_BASE_URL = "https://trmnl.com/api/custom_plugins"
 
 
 def post_to_webhook(
