@@ -64,4 +64,4 @@ class TestPostToWebhook:
             post_to_webhook(WEBHOOK_ID, {"k": "v"})
         url = mock_post.call_args[0][0]
         assert WEBHOOK_ID in url
-        assert url.startswith("https://usetrmnl.com/api/custom_plugins/")
+        assert url.startswith("https://trmnl.com/api/custom_plugins/")
